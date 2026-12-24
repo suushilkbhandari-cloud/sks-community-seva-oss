@@ -1,0 +1,50 @@
+import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {readFile} from 'node:fs/promises';
+import {setTimeout as delay} from 'node:timers/promises';
+const url='http://127.0.0.1:8080';
+const server=spawn('python3',['-m','http.server','8080','--bind','127.0.0.1'],{stdio:'ignore'});
+let b;
+try{
+ for(let i=0;i<40;i++){try{if((await fetch(url)).ok)break;}catch{}await delay(100);}
+ b=await chromium.launch({headless:true});
+ const ctx=await b.newContext({viewport:{width:1280,height:900},acceptDownloads:true});
+ const p=await ctx.newPage();const errors=[],foreign=[];
+ p.on('pageerror',e=>errors.push(e.message));
+ p.on('request',r=>{if(!r.url().startsWith(url)&&!r.url().startsWith('blob:')&&!r.url().startsWith('data:'))foreign.push(r.url());});
+ await p.goto(url);await p.getByRole('button',{name:'English'}).click();
+ const group=p.locator('#groupForm'),vol=p.locator('#volunteerForm'),report=p.locator('#reportForm');
+ await group.locator('input').fill('Demo Team');await group.getByRole('button').click();
+ await vol.locator('input').fill('V001');await vol.getByRole('button').click();
+ await report.locator('[name=volunteerId]').selectOption({label:'V001'});
+ await report.locator('[name=place]').fill('<img src=x onerror=alert(1)>');
+ await report.locator('[name=note]').fill('=1+1');
+ await report.getByRole('button').click();
+ assert.equal(await p.locator('.report').count(),1);assert.equal(await p.locator('.report img').count(),0);
+ console.log('PASS: bilingual switch, group, roster, report and literal hostile text');
+ await report.locator('[name=place]').fill('Duplicate');
+ await report.getByRole('button').click();assert.match(await p.locator('#message').innerText(),/already exists/);
+ await p.getByRole('button',{name:'Return',exact:true}).click();assert.match(await p.locator('#message').innerText(),/reason is required/);
+ await p.locator('.review textarea').fill('Verify place');await p.getByRole('button',{name:'Return',exact:true}).click();
+ await p.locator('.report details input').fill('Demo city corrected');await p.locator('.report details textarea').last().fill('Corrected');
+ await p.getByRole('button',{name:'Correct and resubmit',exact:true}).click();
+ await p.getByRole('button',{name:'Approve',exact:true}).click();assert.equal(await p.locator('.tag').innerText(),'Approved');
+ console.log('PASS: duplicate prevention, required decision reason, return, revision, approval');
+ await p.locator('#filterStatus').selectOption('pending');assert.equal(await p.locator('.report').count(),0);
+ await p.locator('#filterStatus').selectOption('all');assert.equal(await p.locator('.report').count(),1);
+ let event=p.waitForEvent('download');await p.locator('#csv').click();let dl=await event;let csv=await readFile(await dl.path(),'utf8');assert.ok(csv.includes("'=1+1"));
+ event=p.waitForEvent('download');await p.locator('#export').click();dl=await event;const backup=await readFile(await dl.path());assert.equal(JSON.parse(backup).reports[0].status,'approved');
+ await p.locator('#backupFile').setInputFiles({name:'invalid.json',mimeType:'application/json',buffer:Buffer.from('{"version":999}')});await p.waitForFunction(()=>document.getElementById('message').textContent.includes('Invalid'));assert.equal(await p.locator('.tag').innerText(),'Approved');
+ p.once('dialog',d=>d.accept());await p.locator('#reset').click();assert.equal(await p.locator('.report').count(),0);
+ p.once('dialog',d=>d.accept());await p.locator('#backupFile').setInputFiles({name:'backup.json',mimeType:'application/json',buffer:backup});await p.locator('.tag').waitFor();assert.equal(await p.locator('.tag').innerText(),'Approved');
+ console.log('PASS: status filter, safe CSV, JSON export, invalid restore refusal and successful restore');
+ const stale=await ctx.newPage();await stale.goto(url);await stale.getByRole('button',{name:'English'}).click();
+ await group.locator('input').fill('New Team');await group.getByRole('button').click();
+ await stale.locator('#groupForm input').fill('Stale write');await stale.locator('#groupForm button').click();assert.match(await stale.locator('#message').innerText(),/another tab/);
+ await p.reload();assert.equal(await p.locator('.tag').innerText(),'स्वीकृत');
+ for(const width of [390,320]){await p.setViewportSize({width,height:844});assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`horizontal overflow at ${width}`);}
+ assert.deepEqual(errors,[]);assert.deepEqual(foreign,[]);
+ console.log('PASS: stale tab refused, reload persistence, mobile widths 390/320, no JS errors, no external requests');
+ await p.screenshot({path:'browser-mobile.png',fullPage:true});await p.setViewportSize({width:1280,height:900});await p.screenshot({path:'browser-desktop.png',fullPage:true});
+}finally{await b?.close();server.kill();}

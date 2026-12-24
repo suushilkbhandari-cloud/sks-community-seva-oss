@@ -1,0 +1,11 @@
+node_modules/
+.env
+.env.*
+*.local
+*.log
+*.json.backup
+sks-community-seva-*.json
+__pycache__/
+
+browser-*.png
+package-lock.json
